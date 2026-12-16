@@ -1092,7 +1092,7 @@ mod tests {
         };
         assert_eq!(request.hub, "hub-a");
         assert_eq!(request.action, Action::Join("news".into(), None));
-        assert!(view.local.borrow().room.get("hub-a").is_none());
+        assert!(!view.local.borrow().room.contains_key("hub-a"));
         request
             .reply
             .send(Ok(Answer::Joined("news".into())))

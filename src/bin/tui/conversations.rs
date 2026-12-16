@@ -1,5 +1,81 @@
 use super::*;
 
+pub(super) fn window(mut window: Window, state: Shared) -> Window {
+    let extent = window.state().get_extent();
+    window.insert_child(Box::new(StateList::new(
+        Rect::new(1, 1, extent.b.x - 1, extent.b.y - 1),
+        state,
+        Pane::Conversations,
+    )));
+    window
+}
+
+pub(super) fn rows(
+    service: &AppService,
+    conversations: Vec<ConversationSummary>,
+) -> Vec<ConversationRow> {
+    rows_with_directory(conversations, service.directory().unwrap_or_default())
+}
+
+fn rows_with_directory(
+    conversations: Vec<ConversationSummary>,
+    directory: Vec<DirectoryEntry>,
+) -> Vec<ConversationRow> {
+    // Use the complete directory, not the 200-row TUI Directory viewport.
+    // Peer announces take precedence over names advertised by other services.
+    let mut names = HashMap::new();
+    for entry in directory.iter().filter(|entry| entry.kind == "peer") {
+        if let Some(name) = entry
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            names.entry(entry.destination_hash.as_str()).or_insert(name);
+        }
+    }
+    for entry in &directory {
+        if let (Some(delivery), Some(name)) = (
+            entry.delivery_hash.as_deref(),
+            entry
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty()),
+        ) {
+            names.entry(delivery).or_insert(name);
+        }
+    }
+    conversations
+        .into_iter()
+        .map(|conversation| {
+            let title = conversation
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .or_else(|| names.get(conversation.destination_hash.as_str()).copied())
+                .unwrap_or(&conversation.destination_hash)
+                .to_owned();
+            ConversationRow {
+                label: format!(
+                    "{}{}  {}",
+                    if conversation.unread > 0 {
+                        format!("[{}] ", conversation.unread)
+                    } else {
+                        String::new()
+                    },
+                    title,
+                    conversation.last_message.as_deref().unwrap_or("")
+                ),
+                destination_hash: conversation.destination_hash,
+                title,
+                messages: Vec::new(),
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,80 +174,4 @@ mod tests {
             assert!(list.list.list()[0].contains("Bob"));
         });
     }
-}
-
-pub(super) fn window(mut window: Window, state: Shared) -> Window {
-    let extent = window.state().get_extent();
-    window.insert_child(Box::new(StateList::new(
-        Rect::new(1, 1, extent.b.x - 1, extent.b.y - 1),
-        state,
-        Pane::Conversations,
-    )));
-    window
-}
-
-pub(super) fn rows(
-    service: &AppService,
-    conversations: Vec<ConversationSummary>,
-) -> Vec<ConversationRow> {
-    rows_with_directory(conversations, service.directory().unwrap_or_default())
-}
-
-fn rows_with_directory(
-    conversations: Vec<ConversationSummary>,
-    directory: Vec<DirectoryEntry>,
-) -> Vec<ConversationRow> {
-    // Use the complete directory, not the 200-row TUI Directory viewport.
-    // Peer announces take precedence over names advertised by other services.
-    let mut names = HashMap::new();
-    for entry in directory.iter().filter(|entry| entry.kind == "peer") {
-        if let Some(name) = entry
-            .display_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-        {
-            names.entry(entry.destination_hash.as_str()).or_insert(name);
-        }
-    }
-    for entry in &directory {
-        if let (Some(delivery), Some(name)) = (
-            entry.delivery_hash.as_deref(),
-            entry
-                .display_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|name| !name.is_empty()),
-        ) {
-            names.entry(delivery).or_insert(name);
-        }
-    }
-    conversations
-        .into_iter()
-        .map(|conversation| {
-            let title = conversation
-                .display_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .or_else(|| names.get(conversation.destination_hash.as_str()).copied())
-                .unwrap_or(&conversation.destination_hash)
-                .to_owned();
-            ConversationRow {
-                label: format!(
-                    "{}{}  {}",
-                    if conversation.unread > 0 {
-                        format!("[{}] ", conversation.unread)
-                    } else {
-                        String::new()
-                    },
-                    title,
-                    conversation.last_message.as_deref().unwrap_or("")
-                ),
-                destination_hash: conversation.destination_hash,
-                title,
-                messages: Vec::new(),
-            }
-        })
-        .collect()
 }

@@ -66,128 +66,6 @@ pub(crate) fn read_file(path: &Path) -> anyhow::Result<(String, Vec<u8>)> {
     ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use lxmf_core::constants::DeliveryMethod;
-
-    fn message(name: &str, data: &[u8]) -> LxMessage {
-        let mut message = LxMessage::new([1; 16], [2; 16], "", "File", DeliveryMethod::Direct);
-        attach(&mut message, name, data.to_vec()).unwrap();
-        message
-            .sign(&rns_crypto::ed25519::Ed25519PrivateKey::generate())
-            .unwrap();
-        LxMessage::unpack(&message.pack().unwrap()).unwrap()
-    }
-
-    #[test]
-    fn native_lxmf_file_is_not_saved_until_acceptance_and_never_overwrites() {
-        let temp = tempfile::tempdir().unwrap();
-        let directory = temp.path().join("files");
-        let mut inbox = Inbox::default();
-        let offers = inbox.receive(&message("../../note.txt", b"hello")).unwrap();
-        assert_eq!(offers[0].name, "note.txt");
-        assert_eq!(offers[0].size, 5);
-        assert!(!directory.exists());
-        let path = inbox
-            .decide(&offers[0].id, true, &directory)
-            .unwrap()
-            .unwrap();
-        assert_eq!(path, directory.join("note.txt"));
-        assert_eq!(std::fs::read(&path).unwrap(), b"hello");
-        assert!(inbox.offers().is_empty());
-        let next = inbox.receive(&message("note.txt", b"another")).unwrap();
-        let second = inbox
-            .decide(&next[0].id, true, &directory)
-            .unwrap()
-            .unwrap();
-        assert_ne!(path, second);
-        assert_eq!(std::fs::read(&path).unwrap(), b"hello");
-        assert_eq!(std::fs::read(&second).unwrap(), b"another");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-    }
-
-    #[test]
-    fn refusal_expiry_and_duplicates_do_not_write_files() {
-        let temp = tempfile::tempdir().unwrap();
-        let directory = temp.path().join("files");
-        let mut inbox = Inbox::default();
-        let message = message("a.bin", b"data");
-        let offers = inbox.receive(&message).unwrap();
-        inbox.receive(&message).unwrap();
-        assert_eq!(inbox.offers().len(), 1);
-        assert!(
-            inbox
-                .decide(&offers[0].id, false, &directory)
-                .unwrap()
-                .is_none()
-        );
-        assert!(inbox.offers().is_empty());
-        assert!(!directory.exists());
-        inbox.receive(&message).unwrap();
-        inbox.pending.values_mut().next().unwrap().received = Instant::now() - OFFER_TTL;
-        assert!(inbox.decide(&offers[0].id, true, &directory).is_err());
-        assert!(!directory.exists());
-    }
-
-    #[test]
-    fn selected_file_is_read_directly_and_large_or_non_regular_files_fail() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("data.bin");
-        let mut source = std::fs::File::create(&path).unwrap();
-        source.write_all(b"payload").unwrap();
-        assert_eq!(
-            read_file(&path).unwrap(),
-            ("data.bin".into(), b"payload".to_vec())
-        );
-        source.set_len(MAX_FILE_BYTES as u64 + 1).unwrap();
-        assert!(read_file(&path).is_err());
-        assert!(read_file(temp.path()).is_err());
-    }
-
-    #[test]
-    fn malformed_and_oversized_attachments_are_rejected_without_pending_offers() {
-        let mut inbox = Inbox::default();
-        assert!(
-            inbox
-                .receive(&message("large", &vec![0; MAX_FILE_BYTES + 1]))
-                .is_err()
-        );
-        let mut invalid = message("test", b"ok");
-        invalid
-            .set_msgpack_field(FIELD_FILE_ATTACHMENTS, vec![0xc0])
-            .unwrap();
-        assert!(inbox.receive(&invalid).is_err());
-        assert!(inbox.offers().is_empty());
-        assert_eq!(safe_name("..\\..\\evil\0.txt"), "evil.txt");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn refuses_symlink_directory_and_does_not_follow_existing_file_symlinks() {
-        let temp = tempfile::tempdir().unwrap();
-        let directory = temp.path().join("files");
-        let target = temp.path().join("target");
-        std::fs::create_dir(&target).unwrap();
-        std::os::unix::fs::symlink(&target, &directory).unwrap();
-        let mut inbox = Inbox::default();
-        let offers = inbox.receive(&message("test", b"hello")).unwrap();
-        assert!(inbox.decide(&offers[0].id, true, &directory).is_err());
-        assert!(std::fs::read_dir(&target).unwrap().next().is_none());
-        std::os::unix::fs::symlink(temp.path().join("outside"), target.join("test")).unwrap();
-        let saved = inbox.decide(&offers[0].id, true, &target).unwrap().unwrap();
-        assert_eq!(saved, target.join("1-test"));
-        assert!(!temp.path().join("outside").exists());
-    }
-}
-
 pub(crate) fn attach(message: &mut LxMessage, name: &str, data: Vec<u8>) -> anyhow::Result<()> {
     let value = rmpv::Value::Array(vec![rmpv::Value::Array(vec![
         name.into(),
@@ -325,5 +203,127 @@ impl Inbox {
             return Ok(Some(path));
         }
         anyhow::bail!("too many files with the same name")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lxmf_core::constants::DeliveryMethod;
+
+    fn message(name: &str, data: &[u8]) -> LxMessage {
+        let mut message = LxMessage::new([1; 16], [2; 16], "", "File", DeliveryMethod::Direct);
+        attach(&mut message, name, data.to_vec()).unwrap();
+        message
+            .sign(&rns_crypto::ed25519::Ed25519PrivateKey::generate())
+            .unwrap();
+        LxMessage::unpack(&message.pack().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn native_lxmf_file_is_not_saved_until_acceptance_and_never_overwrites() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("files");
+        let mut inbox = Inbox::default();
+        let offers = inbox.receive(&message("../../note.txt", b"hello")).unwrap();
+        assert_eq!(offers[0].name, "note.txt");
+        assert_eq!(offers[0].size, 5);
+        assert!(!directory.exists());
+        let path = inbox
+            .decide(&offers[0].id, true, &directory)
+            .unwrap()
+            .unwrap();
+        assert_eq!(path, directory.join("note.txt"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+        assert!(inbox.offers().is_empty());
+        let next = inbox.receive(&message("note.txt", b"another")).unwrap();
+        let second = inbox
+            .decide(&next[0].id, true, &directory)
+            .unwrap()
+            .unwrap();
+        assert_ne!(path, second);
+        assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+        assert_eq!(std::fs::read(&second).unwrap(), b"another");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[test]
+    fn refusal_expiry_and_duplicates_do_not_write_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("files");
+        let mut inbox = Inbox::default();
+        let message = message("a.bin", b"data");
+        let offers = inbox.receive(&message).unwrap();
+        inbox.receive(&message).unwrap();
+        assert_eq!(inbox.offers().len(), 1);
+        assert!(
+            inbox
+                .decide(&offers[0].id, false, &directory)
+                .unwrap()
+                .is_none()
+        );
+        assert!(inbox.offers().is_empty());
+        assert!(!directory.exists());
+        inbox.receive(&message).unwrap();
+        inbox.pending.values_mut().next().unwrap().received = Instant::now() - OFFER_TTL;
+        assert!(inbox.decide(&offers[0].id, true, &directory).is_err());
+        assert!(!directory.exists());
+    }
+
+    #[test]
+    fn selected_file_is_read_directly_and_large_or_non_regular_files_fail() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("data.bin");
+        let mut source = std::fs::File::create(&path).unwrap();
+        source.write_all(b"payload").unwrap();
+        assert_eq!(
+            read_file(&path).unwrap(),
+            ("data.bin".into(), b"payload".to_vec())
+        );
+        source.set_len(MAX_FILE_BYTES as u64 + 1).unwrap();
+        assert!(read_file(&path).is_err());
+        assert!(read_file(temp.path()).is_err());
+    }
+
+    #[test]
+    fn malformed_and_oversized_attachments_are_rejected_without_pending_offers() {
+        let mut inbox = Inbox::default();
+        assert!(
+            inbox
+                .receive(&message("large", &vec![0; MAX_FILE_BYTES + 1]))
+                .is_err()
+        );
+        let mut invalid = message("test", b"ok");
+        invalid
+            .set_msgpack_field(FIELD_FILE_ATTACHMENTS, vec![0xc0])
+            .unwrap();
+        assert!(inbox.receive(&invalid).is_err());
+        assert!(inbox.offers().is_empty());
+        assert_eq!(safe_name("..\\..\\evil\0.txt"), "evil.txt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlink_directory_and_does_not_follow_existing_file_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("files");
+        let target = temp.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &directory).unwrap();
+        let mut inbox = Inbox::default();
+        let offers = inbox.receive(&message("test", b"hello")).unwrap();
+        assert!(inbox.decide(&offers[0].id, true, &directory).is_err());
+        assert!(std::fs::read_dir(&target).unwrap().next().is_none());
+        std::os::unix::fs::symlink(temp.path().join("outside"), target.join("test")).unwrap();
+        let saved = inbox.decide(&offers[0].id, true, &target).unwrap().unwrap();
+        assert_eq!(saved, target.join("1-test"));
+        assert!(!temp.path().join("outside").exists());
     }
 }

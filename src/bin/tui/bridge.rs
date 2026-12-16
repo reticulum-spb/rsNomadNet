@@ -535,9 +535,7 @@ mod tests {
         assert_eq!(path, PathBuf::from("/tmp/selected.txt"));
         let mut snapshot = core.network.read().await.clone();
         snapshot.detail = "Still processing events".into();
-        core.events
-            .send(ServerEvent::NetworkChanged(snapshot))
-            .unwrap();
+        core.set_network(snapshot).await;
         next_matching(&updates, |state| {
             state
                 .network
