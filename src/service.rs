@@ -155,7 +155,7 @@ impl AppService {
             .unwrap_or_else(|| "rsNomadNet".into());
         Ok(IdentitySettings {
             destination_hash: network.destination_hash.clone(),
-            name,
+            name: crate::network::normalise_announce_name(&name),
             online: matches!(network.state, NetworkState::Online),
         })
     }
@@ -165,13 +165,7 @@ impl AppService {
         name: String,
         announce_now: bool,
     ) -> AppResult<IdentityUpdate> {
-        let name = name
-            .chars()
-            .filter(|character| !character.is_control())
-            .take(128)
-            .collect::<String>()
-            .trim()
-            .to_string();
+        let name = crate::network::normalise_announce_name(&name);
         self.state.database.set_setting("announce_name", &name)?;
         let online = matches!(self.state.network.read().await.state, NetworkState::Online);
         if !online {

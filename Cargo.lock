@@ -980,7 +980,7 @@ checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 
 [[package]]
 name = "lxmf-core"
-version = "1.0.1"
+version = "1.3.2"
 dependencies = [
  "base64",
  "bytes",
@@ -1373,7 +1373,7 @@ dependencies = [
 
 [[package]]
 name = "rns-crypto"
-version = "1.0.1"
+version = "1.6.2"
 dependencies = [
  "aes",
  "cbc",
@@ -1391,7 +1391,7 @@ dependencies = [
 
 [[package]]
 name = "rns-identity"
-version = "1.0.1"
+version = "1.6.2"
 dependencies = [
  "hex",
  "rand 0.8.7",
@@ -1409,7 +1409,7 @@ dependencies = [
 
 [[package]]
 name = "rns-interface"
-version = "1.0.1"
+version = "1.6.2"
 dependencies = [
  "bytes",
  "hex",
@@ -1437,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "rns-link"
-version = "1.0.1"
+version = "1.6.2"
 dependencies = [
  "hex",
  "rand 0.8.7",
@@ -1452,11 +1452,11 @@ dependencies = [
 
 [[package]]
 name = "rns-plugin"
-version = "1.0.1"
+version = "1.6.2"
 
 [[package]]
 name = "rns-protocol"
-version = "1.0.1"
+version = "1.6.2"
 dependencies = [
  "bzip2",
  "hex",
@@ -1472,7 +1472,7 @@ dependencies = [
 
 [[package]]
 name = "rns-runtime"
-version = "1.0.1"
+version = "1.6.2"
 dependencies = [
  "bytes",
  "hex",
@@ -1493,6 +1493,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "subtle",
+ "tempfile",
  "thiserror 2.0.19",
  "tokio",
  "tracing",
@@ -1500,7 +1501,7 @@ dependencies = [
 
 [[package]]
 name = "rns-transport"
-version = "1.0.1"
+version = "1.6.2"
 dependencies = [
  "bytes",
  "hex",
@@ -1511,6 +1512,7 @@ dependencies = [
  "rns-identity",
  "rns-wire",
  "serde",
+ "sha2",
  "subtle",
  "thiserror 2.0.19",
  "tokio",
@@ -1519,7 +1521,7 @@ dependencies = [
 
 [[package]]
 name = "rns-wire"
-version = "1.0.1"
+version = "1.6.2"
 dependencies = [
  "rns-crypto",
  "sha2",
@@ -1543,7 +1545,6 @@ version = "0.1.0"
 dependencies = [
  "rns-identity",
  "rns-runtime",
- "rns-transport",
  "rs-rrc",
  "sha2",
  "thiserror 2.0.19",

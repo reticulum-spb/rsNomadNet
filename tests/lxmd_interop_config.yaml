@@ -1,0 +1,15 @@
+propagation:
+  enable_node: true
+  announce_at_start: true
+  announce_interval: 360
+  autopeer: false
+  auth_required: false
+  propagation_stamp_cost_target: 13.5
+
+lxmf:
+  display_name: rsNomadNet interop node
+  announce_at_start: false
+  delivery_transfer_max_accepted_size: 1000
+
+logging:
+  level: 4

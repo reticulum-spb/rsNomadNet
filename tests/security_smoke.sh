@@ -10,7 +10,7 @@ SERVER_PID=""
 
 cleanup() {
     if [[ -n "${SERVER_PID}" ]] && kill -0 "${SERVER_PID}" 2>/dev/null; then
-        kill -INT "${SERVER_PID}" 2>/dev/null || true
+        kill -TERM "${SERVER_PID}" 2>/dev/null || true
         wait "${SERVER_PID}" 2>/dev/null || true
     fi
     if [[ "${ARTIFACTS}" == /tmp/rsnomadnet-security.* ]]; then
@@ -24,14 +24,14 @@ printf '%s\n' "${TOKEN}" >>"${ARTIFACTS}/token"
 truncate -s 2097153 "${ARTIFACTS}/oversized"
 
 cargo build --manifest-path "${ROOT}/Cargo.toml"
-"${ROOT}/target/debug/rs-nomadnet" \
+"${ROOT}/target/debug/nomadnet-rs" \
     --offline \
     --listen "127.0.0.1:${PORT}" \
     --state-dir "${ARTIFACTS}/state" \
     --auth-token-file "${ARTIFACTS}/token" >"${ARTIFACTS}/server.log" 2>&1 &
 SERVER_PID=$!
 
-for _ in $(seq 1 100); do
+for _ in $(seq 1 600); do
     curl -fsS "${BASE}/api/v1/health" >/dev/null 2>&1 && break
     sleep 0.1
 done

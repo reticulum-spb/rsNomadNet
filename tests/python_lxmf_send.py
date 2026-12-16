@@ -1,8 +1,10 @@
+import os
 #!/usr/bin/env python3
 import pathlib
 import sys
 import threading
 import time
+import urllib.request
 
 import LXMF
 import RNS
@@ -25,6 +27,18 @@ def main():
         RNS.Identity(), display_name="Python LXMF interop"
     )
     router.announce(source.hash)
+
+    # This sender joins after the client's startup announcement.
+    port = os.environ.get("NOMADNET_TEST_PORT")
+    if port:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{int(port)}/api/v1/identity",
+            data=b'{"name":"rsNomadNet interop","announce_now":true}',
+            headers={"Content-Type": "application/json"},
+            method="PUT",
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            response.read()
 
     if not RNS.Transport.has_path(destination_hash):
         RNS.Transport.request_path(destination_hash)

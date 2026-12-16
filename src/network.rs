@@ -11,7 +11,7 @@ use lxmf_core::propagation_client::{PropagationClient, PropagationClientState};
 use rns_crypto::ed25519::Ed25519PublicKey;
 use rns_identity::destination::Destination;
 use rns_identity::identity::Identity;
-use rns_runtime::application::announce_stream;
+use rns_runtime::application::{announce_stream, await_path};
 use rns_runtime::link_client::{LinkResponse, LinkSession};
 use rns_runtime::link_manager::LinkManager;
 use rns_runtime::reticulum;
@@ -115,6 +115,21 @@ pub fn spawn(state: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
     }))
 }
 
+/// Keep existing saved names usable after the 18-byte RNS 1.6 stamp extension.
+pub(crate) fn normalise_announce_name(value: &str) -> String {
+    let mut name = sanitise_name(value);
+    // Non-ratcheted announces have 148 fixed bytes in addition to the extension.
+    let budget = rns_crypto::stamps::MAX_ANNOUNCE - 148 - 18;
+    let size = lxmf_core::handlers::get_announce_app_data(Some(&name), None).len();
+    if size > budget {
+        let limit = name.len() - (size - budget);
+        while name.len() > limit {
+            name.pop();
+        }
+    }
+    name
+}
+
 async fn run(state: Arc<AppState>) -> anyhow::Result<()> {
     state
         .set_network(NetworkSnapshot {
@@ -130,6 +145,7 @@ async fn run(state: Arc<AppState>) -> anyhow::Result<()> {
         .database
         .setting("announce_name")?
         .unwrap_or_else(|| "rsNomadNet".into());
+    let announce_name = normalise_announce_name(&announce_name);
     let mut delivery = DeliveryIdentity::new(
         identity,
         (!announce_name.is_empty()).then_some(announce_name),
@@ -162,6 +178,16 @@ async fn run(state: Arc<AppState>) -> anyhow::Result<()> {
         .await
         .take()
         .ok_or_else(|| anyhow::anyhow!("network command receiver already taken"))?;
+    // Warm the destination cache before registration, including path responses.
+    let storage = runtime.config_dir.join("storage");
+    let dest = delivery.destination_hash();
+    let public = delivery.identity().get_public_key();
+    let name = delivery.destination().name_hash;
+    tokio::task::spawn_blocking(move || {
+        rns_identity::announce::destination_stamp(&dest, &public, &name, Some(&storage))
+    })
+    .await??;
+
     // The Reticulum runtime and shared-instance client are ready at this point.
     // Cached announces and interface statistics are optional control queries
     // that may each wait for an RPC timeout, so do not keep the UI in Starting
@@ -529,15 +555,7 @@ async fn request_node(
     request_data: Option<&[u8]>,
     max_response_bytes: usize,
 ) -> anyhow::Result<LinkResponse> {
-    runtime
-        .transport_tx
-        .send(TransportMessage::RequestPath {
-            destination_hash: url.destination_hash,
-        })
-        .await?;
-    runtime
-        .await_path(url.destination_hash, Duration::from_secs(30))
-        .await?;
+    await_path(runtime, url.destination_hash, Duration::from_secs(30)).await?;
     let mut link = LinkSession::open(
         runtime,
         identity.clone(),
@@ -907,81 +925,34 @@ async fn attempt_outbound(
         let recipient = parse_hash(&message.destination_hash)?;
         let identity = Identity::from_private_key(private_key)?;
         let delivery = DeliveryIdentity::new(identity, Some("rsNomadNet".into()), None)?;
-        match message.delivery_method.as_str() {
-            "automatic" => {
-                match send_opportunistic(
-                    runtime,
-                    &delivery,
-                    recipient,
-                    &message.title,
-                    &message.content,
-                )
-                .await
-                {
-                    Ok(()) => Ok("opportunistic"),
-                    Err(OpportunisticSendError::MtuExceeded) => {
-                        send_direct(
-                            runtime,
-                            &delivery,
-                            recipient,
-                            &message.title,
-                            &message.content,
-                        )
-                        .await?;
-                        Ok("direct")
-                    }
-                    Err(error) => Err(error.into()),
-                }
-            }
-            "opportunistic" => {
-                send_opportunistic(
-                    runtime,
-                    &delivery,
-                    recipient,
-                    &message.title,
-                    &message.content,
-                )
-                .await?;
-                Ok("opportunistic")
-            }
-            "direct" => {
-                send_direct(
-                    runtime,
-                    &delivery,
-                    recipient,
-                    &message.title,
-                    &message.content,
-                )
-                .await?;
-                Ok("direct")
-            }
-            "propagated" => {
-                let node = match message.propagation_node.as_deref() {
-                    Some(hash) => parse_hash(hash)?,
-                    None => select_propagation_node(state)
-                        .ok_or_else(|| anyhow::anyhow!("no active propagation node is known"))?,
-                };
-                let stamp_cost = state
-                    .database
-                    .destination_app_data(&hex::encode(node))?
-                    .as_deref()
-                    .and_then(lxmf_core::handlers::parse_pn_announce_data)
-                    .map(|data| data.stamp_cost)
-                    .unwrap_or(0);
-                send_propagated(
-                    runtime,
-                    &delivery,
-                    recipient,
-                    node,
-                    &message.title,
-                    &message.content,
-                    stamp_cost,
-                )
-                .await?;
-                Ok("propagated")
-            }
+        let method = match message.delivery_method.as_str() {
+            "automatic" | "opportunistic" => DeliveryMethod::Opportunistic,
+            "direct" => DeliveryMethod::Direct,
+            "propagated" => DeliveryMethod::Propagated,
             other => anyhow::bail!("unsupported queued delivery method {other}"),
+        };
+        let signed = delivery.message(recipient, &message.title, &message.content, method)?;
+        let (remote, signed) = prepare_delivery(state, runtime, signed).await?;
+        if method == DeliveryMethod::Propagated {
+            let node = match message.propagation_node.as_deref() {
+                Some(hash) => parse_hash(hash)?,
+                None => select_propagation_node(state)
+                    .ok_or_else(|| anyhow::anyhow!("no active propagation node is known"))?,
+            };
+            send_propagated(state, runtime, &delivery, remote, node, signed).await?;
+            return Ok("propagated");
         }
+        if method == DeliveryMethod::Opportunistic {
+            match send_opportunistic(runtime, &remote, &signed).await {
+                Ok(()) => return Ok("opportunistic"),
+                Err(OpportunisticSendError::MtuExceeded)
+                    if message.delivery_method == "automatic" => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        // The signed LXMF bytes and stamp are independent of the transport.
+        send_direct_payload(runtime, &delivery, &remote, &signed).await?;
+        Ok("direct")
     }
     .await;
     match result {
@@ -998,43 +969,87 @@ async fn attempt_outbound(
     }
 }
 
-async fn destination_identity(
+async fn resolve_destination(
+    state: &AppState,
     runtime: &reticulum::ReticulumHandle,
-    destination: [u8; 16],
-) -> anyhow::Result<Identity> {
-    runtime
-        .transport_tx
-        .send(TransportMessage::RequestPath {
-            destination_hash: destination,
-        })
-        .await?;
-    runtime
-        .await_path(destination, Duration::from_secs(30))
-        .await?;
-    let public_key = match runtime
-        .query_control(TransportQuery::Recall {
-            destination_hash: destination,
-        })
+    destination_hash: [u8; 16],
+) -> anyhow::Result<(Identity, Option<Vec<u8>>)> {
+    await_path(runtime, destination_hash, Duration::from_secs(30)).await?;
+    let Some(TransportQueryResponse::Announce(Some(entry))) = runtime
+        .query_control(TransportQuery::Recall { destination_hash })
         .await
-    {
-        Some(TransportQueryResponse::Announce(Some(entry))) => entry.public_key,
-        _ => None,
+    else {
+        anyhow::bail!("destination identity is not known");
+    };
+    let public_key = entry
+        .public_key
+        .ok_or_else(|| anyhow::anyhow!("destination public key is missing"))?;
+    let remote = Identity::from_public_key(&public_key)?;
+    // A path response can omit application data from an earlier full announce.
+    let app_data = match entry.app_data {
+        Some(data) => Some(data),
+        None => state
+            .database
+            .destination_app_data(&hex::encode(destination_hash))?,
+    };
+    Ok((remote, app_data))
+}
+
+async fn prepare_delivery(
+    state: &AppState,
+    runtime: &reticulum::ReticulumHandle,
+    message: LxMessage,
+) -> anyhow::Result<(Identity, LxMessage)> {
+    let (remote, data) = resolve_destination(state, runtime, message.destination_hash).await?;
+    let message = stamp_delivery(message, data.as_deref()).await?;
+    Ok((remote, message))
+}
+
+async fn stamp_delivery(
+    mut message: LxMessage,
+    app_data: Option<&[u8]>,
+) -> anyhow::Result<LxMessage> {
+    use lxmf_core::stamper::{DeferredStampResult, spawn_deferred_stamp};
+    let Some(cost) = app_data
+        .and_then(lxmf_core::handlers::stamp_cost_from_app_data)
+        .filter(|cost| *cost > 0.0)
+    else {
+        return Ok(message);
+    };
+    let id = message
+        .message_id
+        .ok_or_else(|| anyhow::anyhow!("unsigned LXMF message"))?;
+    let (job, result) = spawn_deferred_stamp(
+        id,
+        cost,
+        lxmf_core::constants::STAMP_WORKBLOCK_EXPAND_ROUNDS,
+    );
+    // Aborting a Tokio task does not stop its blocking proof-of-work worker.
+    struct CancelOnDrop(lxmf_core::stamper::DeferredStampHandle);
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            self.0.cancel();
+        }
     }
-    .ok_or_else(|| anyhow::anyhow!("destination identity is not known"))?;
-    Ok(Identity::from_public_key(&public_key)?)
+    let _guard = CancelOnDrop(job);
+    let Ok(result) = tokio::time::timeout(Duration::from_secs(90), result).await else {
+        anyhow::bail!("LXMF delivery stamp timed out at cost {cost}");
+    };
+    let DeferredStampResult::Success { stamp, value } = result? else {
+        anyhow::bail!("could not generate LXMF delivery stamp at cost {cost}");
+    };
+    message.stamp = Some(stamp.to_vec());
+    message.stamp_cost = Some(cost);
+    message.stamp_value = Some(value);
+    Ok(message)
 }
 
 async fn send_opportunistic(
     runtime: &reticulum::ReticulumHandle,
-    delivery: &DeliveryIdentity,
-    recipient: [u8; 16],
-    title: &str,
-    content: &str,
+    remote: &Identity,
+    message: &LxMessage,
 ) -> Result<(), OpportunisticSendError> {
-    let remote = destination_identity(runtime, recipient).await?;
-    let message = delivery
-        .message(recipient, title, content, DeliveryMethod::Opportunistic)
-        .map_err(anyhow::Error::from)?;
+    let recipient = message.destination_hash;
     let payload = message
         .pack_opportunistic_encrypted(|plaintext| {
             remote
@@ -1059,24 +1074,14 @@ async fn send_opportunistic(
     Ok(())
 }
 
-async fn send_direct(
-    runtime: &reticulum::ReticulumHandle,
-    delivery: &DeliveryIdentity,
-    recipient: [u8; 16],
-    title: &str,
-    content: &str,
-) -> anyhow::Result<()> {
-    let message = delivery.message(recipient, title, content, DeliveryMethod::Direct)?;
-    send_direct_payload(runtime, delivery, recipient, message.pack()?).await
-}
-
 async fn send_direct_payload(
     runtime: &reticulum::ReticulumHandle,
     delivery: &DeliveryIdentity,
-    recipient: [u8; 16],
-    payload: Vec<u8>,
+    remote: &Identity,
+    message: &LxMessage,
 ) -> anyhow::Result<()> {
-    let remote = destination_identity(runtime, recipient).await?;
+    let recipient = message.destination_hash;
+    let payload = message.pack()?;
     let public_key = remote.get_public_key();
 
     let private_key = delivery
@@ -1115,8 +1120,8 @@ async fn send_file_direct(
         None,
     )?;
     let message = file_message(&delivery, recipient, &name, data)?;
-    let payload = message.pack()?;
-    send_direct_payload(runtime, &delivery, recipient, payload).await?;
+    let (remote, message) = prepare_delivery(state, runtime, message).await?;
+    send_direct_payload(runtime, &delivery, &remote, &message).await?;
     let hash = message.hash.or(message.message_id).map(hex::encode);
     let stored = state.database.store_message(NewMessage {
         destination_hash: &hex::encode(recipient),
@@ -1158,25 +1163,30 @@ fn file_message(
 }
 
 async fn send_propagated(
+    state: &AppState,
     runtime: &reticulum::ReticulumHandle,
     delivery: &DeliveryIdentity,
-    recipient: [u8; 16],
+    remote: Identity,
     propagation_node: [u8; 16],
-    title: &str,
-    content: &str,
-    stamp_cost: u8,
+    mut message: LxMessage,
 ) -> anyhow::Result<()> {
-    let remote = destination_identity(runtime, recipient).await?;
-    let node = destination_identity(runtime, propagation_node).await?;
-    let mut message = delivery.message(recipient, title, content, DeliveryMethod::Propagated)?;
-    let (payload, _, _) = message.pack_propagated_encrypted_with_stamp(
-        |plaintext| {
-            remote
-                .encrypt(plaintext, None)
-                .map_err(|error| lxmf_core::message::MessageError::PackFailed(error.to_string()))
-        },
-        stamp_cost,
-    )?;
+    let (node, data) = resolve_destination(state, runtime, propagation_node).await?;
+    let stamp_cost = data
+        .as_deref()
+        .and_then(lxmf_core::handlers::pn_stamp_cost_from_app_data)
+        .unwrap_or(0.0);
+    let payload = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let (payload, _, _) = message.pack_propagated_encrypted_with_stamp(
+            |plaintext| {
+                remote.encrypt(plaintext, None).map_err(|error| {
+                    lxmf_core::message::MessageError::PackFailed(error.to_string())
+                })
+            },
+            stamp_cost,
+        )?;
+        Ok(payload)
+    })
+    .await??;
     let private_key = delivery
         .identity()
         .get_private_key()
@@ -1414,6 +1424,31 @@ async fn refresh_interfaces(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stamped_announce_name_fits_without_splitting_utf8() {
+        let name = normalise_announce_name(&"🦀".repeat(128));
+        let size = |name: &str| lxmf_core::handlers::get_announce_app_data(Some(name), None).len();
+        assert!(size(&name) <= 299);
+        assert!(size(&(name + "🦀")) > 299);
+        assert_eq!(normalise_announce_name(&"Я".repeat(128)), "Я".repeat(128));
+    }
+
+    #[tokio::test]
+    async fn delivery_stamp_uses_fractional_cost_and_preserves_signature() {
+        let sender = DeliveryIdentity::new(Identity::new(), None, None).unwrap();
+        let message = sender
+            .message([42; 16], "", "Test", DeliveryMethod::Direct)
+            .unwrap();
+        let message = stamp_delivery(message, None).await.unwrap();
+        assert!(message.stamp.is_none());
+        let announce = lxmf_core::handlers::get_announce_app_data(None, Some(5.5));
+        let stamped = stamp_delivery(message, Some(&announce)).await.unwrap();
+        assert_eq!(stamped.stamp_cost, Some(5.5));
+        let mut decoded = LxMessage::unpack(&stamped.pack().unwrap()).unwrap();
+        assert!(decoded.verify(&sender.identity().get_signing_key().unwrap().public_key()));
+        assert!(decoded.validate_stamp_with_tickets(5.5, None));
+    }
+
     #[test]
     fn outbound_file_has_native_lxmf_fields_and_valid_signature() {
         use super::*;

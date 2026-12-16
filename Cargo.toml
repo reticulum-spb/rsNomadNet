@@ -42,12 +42,12 @@ bytes = "1"
 clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
 hex = "0.4"
-lxmf-core = { path = "../rsLXMF/crates/lxmf-core", default-features = false, features = ["sqlite-bundled"] }
-rns-crypto = { path = "../rsReticulum/crates/rns-crypto" }
-rns-identity = { path = "../rsReticulum/crates/rns-identity" }
-rns-runtime = { path = "../rsReticulum/crates/rns-runtime", default-features = false }
-rns-transport = { path = "../rsReticulum/crates/rns-transport" }
-rns-wire = { path = "../rsReticulum/crates/rns-wire" }
+lxmf-core = { version = "1.3.2", path = "../rsLXMF/crates/lxmf-core", default-features = false, features = ["sqlite-bundled"] }
+rns-crypto = { version = "1.6.2", path = "../rsReticulum/crates/rns-crypto" }
+rns-identity = { version = "1.6.2", path = "../rsReticulum/crates/rns-identity" }
+rns-runtime = { version = "1.6.2", path = "../rsReticulum/crates/rns-runtime", default-features = false }
+rns-transport = { version = "1.6.2", path = "../rsReticulum/crates/rns-transport" }
+rns-wire = { version = "1.6.2", path = "../rsReticulum/crates/rns-wire" }
 rusqlite = { version = "0.32", features = ["bundled"] }
 rmpv = "1"
 serde = { version = "1", features = ["derive"] }
@@ -70,3 +70,11 @@ tempfile = "3"
 [profile.release]
 lto = "thin"
 strip = true
+
+# Proof-of-work is also used by development builds.
+[profile.dev.package.rns-crypto]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.curve25519-dalek]
+opt-level = 3

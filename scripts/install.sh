@@ -6,7 +6,7 @@ PREFIX="${PREFIX:-/usr/local}"
 DESTDIR="${DESTDIR:-}"
 
 cargo build --locked --release --manifest-path "${ROOT}/Cargo.toml"
-install -Dm755 "${ROOT}/target/release/rs-nomadnet" \
+install -Dm755 "${ROOT}/target/release/nomadnet-rs" \
     "${DESTDIR}${PREFIX}/bin/rs-nomadnet"
 install -Dm644 "${ROOT}/contrib/rsnomadnet.service" \
     "${DESTDIR}/usr/lib/systemd/system/rsnomadnet.service"

@@ -267,8 +267,8 @@ browsing, and RRC.
 
 | Project | Role |
 | --- | --- |
-| `rsReticulum` | Reticulum runtime, identities, paths, Links, packets, Resources, and interface statistics. |
-| `rsLXMF` | LXMF message format, delivery identities, propagation deposits, and store-and-forward retrieval. |
+| `rsReticulum` 1.6.2 | Reticulum runtime, identities, paths, Links, packets, Resources, and interface statistics. |
+| `rsLXMF` 1.3.2 | LXMF message format, delivery identities, propagation deposits, and store-and-forward retrieval. |
 | `rsRRC` | Shared RRC v1 CBOR protocol and optional structured extensions. |
 | `rsRRC-client` | Reusable multi-hub RRC client, reconnect logic, discovery, and administration helpers. |
 | `rsRRCD` | Compatible Rust RRC hub used for interoperability and live testing. |
@@ -295,6 +295,17 @@ provide its configuration directory:
 ```text
 cargo run -- --rns-config ~/.rsReticulum
 ```
+
+On first startup, Reticulum computes a destination stamp for `lxmf.delivery`.
+It reuses the result from `storage/stamps/` in the Reticulum configuration
+directory. Both frontends limit the advertised name to 128 characters and
+shorten it at a UTF-8 character boundary if its encoded LXMF data exceeds
+the 299-byte announce budget.
+
+Outgoing messages and attachments use the recipient’s advertised delivery
+stamp cost. The client allows 90 seconds to calculate this stamp. Propagated
+messages also carry a separate stamp for the propagation node. Both costs
+retain the fractional precision advertised by LXMF 1.3.2.
 
 Application state defaults to `~/.rsNomadNet`. Override it with
 `--state-dir`.
@@ -346,7 +357,9 @@ tests/reliability_matrix.sh
 ```
 
 The live harness uses the sibling Rust projects and the editable Python
-Reticulum, LXMF, and NomadNet packages installed in `.venv`:
+Reticulum, LXMF, and NomadNet packages installed in `.venv`. Set `PYTHON`
+to an alternative interpreter path if needed. The `lxmf` scenario only
+requires the Python Reticulum and LXMF packages.
 
 ```text
 tests/live_interop.sh ~/.rsReticulum preflight

@@ -183,6 +183,10 @@ async fn handle_command(
             // Queueing JOIN on the Link does not mean the hub accepted it.
             // Run this as a query task so hub events continue reaching frontends.
             let result = async {
+                // Link establishment can precede WELCOME, especially after a HELLO retry.
+                client
+                    .wait_until_connected(destination_hash, std::time::Duration::from_secs(30))
+                    .await?;
                 client.join(destination_hash, &room, key.as_deref()).await?;
                 client
                     .wait_until_joined(destination_hash, &room, std::time::Duration::from_secs(30))
